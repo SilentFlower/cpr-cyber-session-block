@@ -1,6 +1,6 @@
 # 开发与构建
 
-Rust 依赖公开 `gateway-plugin-sdk`，固定到宿主提交 `38446e8a0c1745b59b4c7cc2407f3ff5ff3cd77a`；不依赖宿主 Core、Provider 或 Store。Rust 工具链为 1.99.1，前端使用 Vue 3、TypeScript、Vite 与固定发布包 `@codex-proxy/ui` v0.8.0
+Rust 依赖公开 `gateway-plugin-sdk`，固定到宿主提交 `75d0d0e0f8792007d00459648dfd17655aa8a8c5`；不依赖宿主 Core、Provider 或 Store。Rust 工具链为 1.99.1，前端使用 Vue 3、TypeScript、Vite 与固定发布包 `@codex-proxy/ui` v0.8.0
 
 ```bash
 cargo fmt --check
@@ -27,6 +27,10 @@ pnpm --dir frontend build
 | `settings.rs` | 复用原生实例 revision、参数更新与发布 |
 | `frontend/src/composables/useBlockHistory.ts` | 记录查询、解除状态和迟到结果隔离 |
 | `frontend/src/components/` | 记录详情与按需加载的设置弹窗 |
+
+`request` 保留完整正文，用于确定会话身份。`omitBodyAt` 只在 `attempt` 省略正文，该阶段使用当前逻辑请求已确定的身份。两个阶段分别重读所属分片，在同一快照内处理待核实和有效封禁。完成核实或计数发生版本冲突时重新检查分片，避免使用过时的决定
+
+Unix 宿主使用非阻塞匿名管道，读写缓冲区合并 RPC 帧内的小块数据。SDK 在帧结束时刷新写缓冲
 
 request 与 attempt 中间件直接返回 `next` 的原始响应，不读取正文、不创建转发任务。同步错误保留原始快照，重试处理只停止已经确认的策略命中
 
@@ -62,4 +66,4 @@ CPR_PLUGIN_CLI=/path/to/cpr-plugin bash scripts/package.sh
 
 `tests/` 验证会话隔离、精确错误匹配、到期边界，以及真实插件子进程与受控宿主之间的 RPC、状态 CAS、原错误保留、大响应句柄直通、异步完成观察及重启恢复。`CPR_PLUGIN_TEST_BINARY` 可指定安装包解出的二进制，复用同一套 RPC 验收
 
-实际安装、页面和协议验证使用官方下载的原版 CPR 3.43.0、独立 PostgreSQL、Redis 与本地模拟上游。临时配置、测试凭据、原始截图和验收脚本放在忽略目录 `.runtime/`，不在正式源码中保存模拟记录或真实凭据。交付截图与验证范围见[验收记录](validation.md)
+实际安装使用官方 CPR 3.56.0 和 3.63.0、独立 PostgreSQL、Redis 与本地模拟上游。临时配置、测试凭据、原始截图和验收脚本放在忽略目录 `.runtime/`，不在正式源码中保存模拟记录或真实凭据。交付截图与验证范围见[验收记录](validation.md)

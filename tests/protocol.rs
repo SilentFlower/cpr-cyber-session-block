@@ -35,6 +35,7 @@ struct Host {
     source_ids: HashMap<String, u64>,
     usage: HashMap<String, Value>,
     http_bodies: HashMap<String, VecDeque<Vec<u8>>>,
+    state_reads: usize,
     body_reads: usize,
     lookups: usize,
     conflict_puts: usize,
@@ -73,6 +74,7 @@ impl Host {
             source_ids: HashMap::new(),
             usage: HashMap::new(),
             http_bodies: HashMap::new(),
+            state_reads: 0,
             body_reads: 0,
             lookups: 0,
             conflict_puts: 0,
@@ -187,7 +189,31 @@ impl Host {
         transport: &str,
         body: &[u8],
     ) {
-        self.call(id, if attempt { Stage::Attempt } else { Stage::Request }, "middleware.handle", Some(request), json!({"settings_sources":{},"settings":null,"request_id":request,"client_key_id":key,"account_group_ids":[],"mount":if attempt {"attempt"} else {"request"},"attempt_index":if attempt {Some(1)} else {None},"operation":"generate","protocol":"openai","endpoint":"/v1/responses","transport":transport,"provider":if attempt {Some("openai")} else {None},"model":"test-model","account_id":if attempt {Some("account-test")} else {None},"headers":[]}), body.to_vec()).await;
+        let stage = if attempt {
+            Stage::Attempt
+        } else {
+            Stage::Request
+        };
+        let params = json!({
+            "settings_sources":{}, "settings":null, "request_id":request,
+            "client_key_id":key, "account_group_ids":[],
+            "mount":if attempt {"attempt"} else {"request"},
+            "attempt_index":attempt.then_some(1), "body_omitted":attempt,
+            "operation":"generate", "protocol":"openai", "endpoint":"/v1/responses",
+            "transport":transport, "provider":attempt.then_some("openai"),
+            "model":"test-model", "account_id":attempt.then_some("account-test"), "headers":[]
+        });
+        // 按清单模拟宿主，发送前仅提供归属与元数据，原正文留在宿主
+        let payload = if attempt { Vec::new() } else { body.to_vec() };
+        self.call(
+            id,
+            stage,
+            "middleware.handle",
+            Some(request),
+            params,
+            payload,
+        )
+        .await;
     }
 
     async fn pump(&mut self) {
@@ -200,9 +226,12 @@ impl Host {
                 params,
             } => match method.as_str() {
                 "host.middleware.next" => {
+                    assert_eq!(params["body"], "preserve");
+                    assert!(frame.payload.is_empty());
                     self.next.insert(parent_id, id);
                 }
                 "host.state.get" => {
+                    self.state_reads += 1;
                     if self.fail_get {
                         self.send(
                             Message::Error {
@@ -658,6 +687,54 @@ async fn expiration_is_checked_from_persistent_time_and_does_not_need_a_worker()
 }
 
 #[tokio::test]
+async fn admission_reads_one_fresh_snapshot_per_stage_with_large_input() {
+    let manifest: Value = serde_json::from_slice(include_bytes!("../plugin.json")).unwrap();
+    assert_eq!(
+        manifest["contributes"]["middleware"]["omitBodyAt"],
+        json!(["attempt"])
+    );
+    let mut host = Host::start(State::new()).await;
+    let body = serde_json::to_vec(&json!({
+        "input":"x".repeat(512 * 1024), "client_metadata":{"session_id":"session-private"}
+    }))
+    .unwrap();
+    host.model(1, "request-large", false, "key-test", "http_sse", &body)
+        .await;
+    host.wait_next(1).await;
+    assert_eq!(host.state_reads, 1);
+    host.model(3, "request-large", true, "key-test", "http_sse", &body)
+        .await;
+    host.wait_next(3).await;
+    assert_eq!(host.state_reads, 2);
+    host.finish_next(3, None).await;
+    host.result(3).await;
+    host.finish_next(1, None).await;
+    host.result(1).await;
+    host.completion(5, "request-large", "succeeded").await;
+    assert_eq!((host.state_reads, host.lookups, host.puts), (2, 0, 0));
+}
+
+#[tokio::test]
+async fn own_pending_attempt_does_not_hold_retry_or_erase_evidence() {
+    let mut host = Host::start(State::new()).await;
+    host.deferred().await;
+    let lookups = host.lookups;
+    let pending = host.pending();
+    host.model(7, "request-stream", false, "key-test", "http_sse", INPUT)
+        .await;
+    host.wait_next(7).await;
+    host.model(9, "request-stream", true, "key-test", "http_sse", INPUT)
+        .await;
+    host.wait_next(9).await;
+    assert_eq!(host.lookups, lookups);
+    assert_eq!(host.pending(), pending);
+    host.finish_next(9, None).await;
+    host.result(9).await;
+    host.finish_next(7, None).await;
+    host.result(7).await;
+}
+
+#[tokio::test]
 async fn normal_responses_preserve_large_terminal_frames_without_body_reads() {
     for transport in ["http_json", "http_sse", "web_socket"] {
         let mut host = Host::start(State::new()).await;
@@ -813,6 +890,55 @@ async fn explicit_cas_conflicts_are_reloaded_without_duplicate_records() {
     host.conflict_puts = 2;
     host.hit().await;
     assert_eq!((host.puts, host.records().len()), (3, 1));
+}
+
+#[tokio::test]
+async fn rejection_conflict_rechecks_pending_evidence_before_counting() {
+    let mut source = Host::start(State::new()).await;
+    source.deferred().await;
+    let pending = source.pending();
+    let mut host = Host::start(State::new()).await;
+    host.hit().await;
+    let writes = host.puts;
+    host.conflict_puts = 1;
+    host.model(5, "request-later", false, "key-test", "http_sse", INPUT)
+        .await;
+    while host.puts == writes {
+        host.pump().await;
+    }
+    // 首次计数写入冲突，下一次读取前模拟另一轮完成观察已写入同一会话的待核实项
+    let (bucket, version) = host.state.values_mut().next().unwrap();
+    bucket["pending"] = json!(pending);
+    *version += 1;
+    assert_eq!(host.result(5).await.0["status"], 503);
+    assert_eq!(host.lookups, 1);
+    assert_eq!(host.puts, writes + 1);
+    assert_eq!(host.records()[0]["rejectedRequests"], 0);
+    assert_eq!(host.pending(), pending);
+    assert!(!host.next.contains_key(&5));
+}
+
+#[tokio::test]
+async fn rejection_keeps_pending_evidence_of_other_sessions_in_the_same_bucket() {
+    let mut source = Host::start(State::new()).await;
+    source.deferred().await;
+    let mut pending = source.pending();
+    // 分片仅由首字节决定，修改最后一位构造同分片的另一个会话
+    let hash = &mut pending[0]["evidence"]["identity"]["sessionHash"];
+    let old = hash.as_str().unwrap();
+    let last = if old.ends_with('0') { '1' } else { '0' };
+    *hash = json!(format!("{}{last}", &old[..63]));
+    let mut host = Host::start(State::new()).await;
+    host.hit().await;
+    host.state.values_mut().next().unwrap().0["pending"] = json!(pending);
+    let reads = host.state_reads;
+    host.model(5, "request-later", false, "key-test", "http_sse", INPUT)
+        .await;
+    assert_eq!(host.result(5).await.0["status"], 403);
+    assert_eq!(host.lookups, 0);
+    assert_eq!(host.state_reads, reads + 1);
+    assert_eq!(host.records()[0]["rejectedRequests"], 1);
+    assert_eq!(host.pending(), pending);
 }
 
 #[tokio::test]

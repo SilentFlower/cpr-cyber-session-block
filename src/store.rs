@@ -139,6 +139,16 @@ struct Loaded {
     version: Option<u64>,
 }
 
+/// 一次准入检查的结果。待核实归属优先于本地拦截记账
+pub enum Admission {
+    /// 当前会话可以继续
+    Allowed,
+    /// 已原子登记本次拦截，携带原封禁到期时间
+    Blocked(u64),
+    /// 先核实同会话的其他请求，避免等待当前请求自身结束
+    Pending(Vec<Pending>),
+}
+
 /// 封禁与历史的宿主私有状态入口，不直接访问数据库
 #[derive(Default)]
 pub struct Repository;
@@ -235,30 +245,41 @@ impl Repository {
         Err(fault(ErrorCode::Conflict, "封禁记录并发更新未完成"))
     }
 
-    /// 原子检查并记录一次本地拦截，已过期和已解除的记录不再阻断
+    /// 在同一分片快照上检查待核实请求和有效封禁，拦截计数用精确版本提交
     /// @param host 当前模型请求的宿主客户端
     /// @param identity 当前认证 Key 与明确会话的摘要
+    /// @param request_id 当前请求编号，重试时跳过自身待核实项
     /// @param now_ms 检查时间
-    /// @return 有效封禁；计数不会延长到期时间
-    pub async fn reject(
+    /// @return 放行、已登记拦截的到期时间或待核实列表
+    pub async fn check(
         &self,
         host: &HostClient,
         identity: &Identity,
+        request_id: &str,
         now_ms: u64,
-    ) -> Result<Option<Record>, PluginFault> {
+    ) -> Result<Admission, PluginFault> {
         let index = bucket_index(&identity.session_hash)?;
         for _ in 0..MAXIMUM_CAS_ATTEMPTS {
             let mut loaded = self.load(host, index).await?;
+            // 准入和发送前各自读取新快照。发生 CAS 冲突时也要重验新增的待核实项
+            let relevant = |item: &Pending| {
+                item.evidence.identity.session_hash == identity.session_hash
+                    && item.evidence.request_id != request_id
+            };
+            if loaded.bucket.pending.iter().any(relevant) {
+                loaded.bucket.pending.retain(relevant);
+                return Ok(Admission::Pending(loaded.bucket.pending));
+            }
             let Some(record) = loaded.bucket.records.iter_mut().rev().find(|record| {
                 record.session_hash == identity.session_hash && record.status(now_ms) == "active"
             }) else {
-                return Ok(None);
+                return Ok(Admission::Allowed);
             };
             record.rejected_requests = record.rejected_requests.saturating_add(1);
             record.last_rejected_at_ms = Some(now_ms);
-            let record = record.clone();
+            let expires_at_ms = record.expires_at_ms;
             match self.save(host, index, &loaded).await {
-                Ok(()) => return Ok(Some(record)),
+                Ok(()) => return Ok(Admission::Blocked(expires_at_ms)),
                 Err(error) if error.code == ErrorCode::Conflict => continue,
                 Err(error) => return Err(error),
             }

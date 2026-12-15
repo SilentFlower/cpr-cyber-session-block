@@ -1,17 +1,17 @@
 [package]
 name = "cpr-cyber-session-block"
-version = "0.1.8"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-gateway-plugin-sdk = { git = "https://github.com/SilentFlower/codex-proxy-rs.git", rev = "38446e8a0c1745b59b4c7cc2407f3ff5ff3cd77a", features = ["io"] }
+gateway-plugin-sdk = { git = "https://github.com/zyycn/codex-proxy-rs.git", rev = "75d0d0e0f8792007d00459648dfd17655aa8a8c5", features = ["io"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["raw_value"] }
 sha2 = "0.10.9"
-tokio = { version = "1.52.3", features = ["io-std", "io-util", "macros", "rt", "sync", "time"] }
+tokio = { version = "1.52.3", features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"] }
 uuid = { version = "1.23.4", features = ["v4"] }
 form_urlencoded = "1.2.2"
 time = { version = "0.3.55", default-features = false, features = ["formatting"] }

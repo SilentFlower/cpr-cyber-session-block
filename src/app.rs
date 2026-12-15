@@ -11,10 +11,10 @@ use std::{
 
 use cpr_cyber_session_block::{
     fault,
-    identity::identify,
+    identity::{Identity, identify},
     ledger::{self, Verdict},
     policy::{Config, fault_hit},
-    store::{Evidence, Pending, Repository},
+    store::{Admission, Evidence, Pending, Repository},
 };
 use gateway_plugin_sdk::{
     ErrorCode, PluginFault,
@@ -130,59 +130,8 @@ impl App {
             ) else {
                 return call.next.run(call.request).await;
             };
-            match self
-                .reconcile(&call.host, Some(&identity.session_hash), Some(&request_id))
-                .await
-            {
-                Ok(result) if result.waiting => {
-                    return direct(
-                        call.request.head.transport,
-                        503,
-                        "session_policy_pending",
-                        "该会话的上一轮故障正在核实，请稍后重试。",
-                        None,
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    report(&call.host, &request_id, &error).await;
-                    return direct(
-                        call.request.head.transport,
-                        503,
-                        "session_policy_unavailable",
-                        "暂时无法核实会话策略，请稍后重试。",
-                        None,
-                    );
-                }
-            }
-            match self
-                .repository
-                .reject(&call.host, &identity, wall_ms())
-                .await
-            {
-                Ok(Some(record)) => {
-                    return direct(
-                        call.request.head.transport,
-                        403,
-                        "session_blocked_by_cyber_policy",
-                        &format!(
-                            "此会话因 cyber_policy 已封禁，解除时间为北京时间 {}。",
-                            beijing(record.expires_at_ms)
-                        ),
-                        Some(record.expires_at_ms),
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    report(&call.host, &request_id, &error).await;
-                    return direct(
-                        call.request.head.transport,
-                        503,
-                        "session_policy_unavailable",
-                        "会话策略存储暂时不可用。",
-                        None,
-                    );
-                }
+            if let Some(response) = self.admit(&call, &identity).await? {
+                return Ok(response);
             }
             let state = Arc::new(RequestState {
                 evidence: Mutex::new(Evidence {
@@ -240,77 +189,20 @@ impl App {
             return call.next.run(call.request).await;
         };
         let mut evidence = state.evidence();
-        if call.request.head.mount == MiddlewareMount::Attempt {
-            // 排队中的请求可能在准入检查后被另一轮命中封禁，发送前须再次读取真实状态
-            match self
-                .reconcile(
-                    &call.host,
-                    Some(&evidence.identity.session_hash),
-                    Some(&request_id),
-                )
-                .await
-            {
-                Ok(result) if result.waiting => {
-                    return direct(
-                        call.request.head.transport,
-                        503,
-                        "session_policy_pending",
-                        "该会话的上一轮故障正在核实，请稍后重试。",
-                        None,
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    report(&call.host, &request_id, &error).await;
-                    return direct(
-                        call.request.head.transport,
-                        503,
-                        "session_policy_unavailable",
-                        "暂时无法核实会话策略，请稍后重试。",
-                        None,
-                    );
-                }
-            }
-            match self
-                .repository
-                .reject(&call.host, &evidence.identity, wall_ms())
-                .await
-            {
-                Ok(Some(record)) => {
-                    return direct(
-                        call.request.head.transport,
-                        403,
-                        "session_blocked_by_cyber_policy",
-                        &format!(
-                            "此会话因 cyber_policy 已封禁，解除时间为北京时间 {}。",
-                            beijing(record.expires_at_ms)
-                        ),
-                        Some(record.expires_at_ms),
-                    );
-                }
-                Ok(None) if !state.captured.load(Ordering::Acquire) => {}
-                Ok(None) => {
-                    return direct(
-                        call.request.head.transport,
-                        403,
-                        "session_blocked_by_cyber_policy",
-                        "此会话在本次请求中已触发 cyber_policy 封禁。",
-                        None,
-                    );
-                }
-                Err(error) => {
-                    report(&call.host, &request_id, &error).await;
-                    return direct(
-                        call.request.head.transport,
-                        503,
-                        "session_policy_unavailable",
-                        "会话策略存储暂时不可用。",
-                        None,
-                    );
-                }
-            }
-        }
         if mount == MiddlewareMount::Attempt {
+            // 排队期间另一轮可能触发封禁，发送前仍须按本轮身份独立复查
+            if let Some(response) = self.admit(&call, &evidence.identity).await? {
+                return Ok(response);
+            }
+            if state.captured.load(Ordering::Acquire) {
+                return direct(
+                    call.request.head.transport,
+                    403,
+                    "session_blocked_by_cyber_policy",
+                    "此会话在本次请求中已触发 cyber_policy 封禁。",
+                    None,
+                );
+            }
             evidence
                 .account_id
                 .clone_from(&call.request.head.account_id);
@@ -354,6 +246,67 @@ impl App {
                 Ok(response)
             }
         }
+    }
+
+    /// 核实同会话的早期失败，完成后按最新分片决定本次请求能否继续
+    /// @param call 请求准入或上游尝试调用
+    /// @param identity 在请求阶段确定的会话身份
+    /// @return 本地响应或放行，WebSocket 拒绝由宿主映射
+    async fn admit(
+        &self,
+        call: &RequestCall,
+        identity: &Identity,
+    ) -> Result<Option<MiddlewareResponse>, PluginFault> {
+        let head = &call.request.head;
+        let host = &call.host;
+        let check = || {
+            self.repository
+                .check(host, identity, &head.request_id, wall_ms())
+        };
+        let mut decision = check().await;
+        if let Ok(Admission::Pending(pending)) = decision {
+            match self.reconcile_pending(host, pending).await {
+                // 核实和手动解除可能并发。重读一次，遇到新到的待核实项则暂缓，避免无限追赶
+                Ok(result) if !result.waiting => decision = check().await,
+                Ok(_) => return pending_response(head.transport).map(Some),
+                Err(error) => {
+                    report(host, &head.request_id, &error).await;
+                    return direct(
+                        head.transport,
+                        503,
+                        "session_policy_unavailable",
+                        "暂时无法核实会话策略，请稍后重试。",
+                        None,
+                    )
+                    .map(Some);
+                }
+            }
+        }
+        match decision {
+            Ok(Admission::Allowed) => return Ok(None),
+            Ok(Admission::Pending(_)) => pending_response(head.transport),
+            Ok(Admission::Blocked(expires_at_ms)) => direct(
+                head.transport,
+                403,
+                "session_blocked_by_cyber_policy",
+                &format!(
+                    "此会话因 cyber_policy 已封禁，解除时间为北京时间 {}。",
+                    beijing(expires_at_ms)
+                ),
+                Some(expires_at_ms),
+            ),
+            Err(error) => {
+                report(host, &head.request_id, &error).await;
+                direct(
+                    head.transport,
+                    503,
+                    "session_policy_unavailable",
+                    "会话策略存储暂时不可用。",
+                    None,
+                )
+            }
+        }
+        .map(Some)
     }
 
     /// 核实失败请求的原生错误记录，正常完成只释放进程内关联
@@ -415,8 +368,7 @@ impl App {
                 },
             )
             .await?;
-        self.reconcile(&call.host, Some(&session_hash), None)
-            .await?;
+        self.reconcile(&call.host, Some(&session_hash)).await?;
         Ok(TypedReply::new(Empty {}))
     }
 
@@ -470,30 +422,35 @@ impl App {
 
     /// 按原始请求记录补偿流式错误，下一轮准入和周期维护共用同一核实入口
     /// @param host 当前父调用的宿主客户端
-    /// @param session_hash 请求准入时限定当前会话，维护时枚举全部分片
-    /// @param skip_request 不等待当前逻辑请求自己结束，避免影响宿主原有重试
+    /// @param session_hash 重试和完成时限定当前会话，维护时枚举全部分片
     /// @return 是否仍有未核实项，以及本轮是否确认命中
     pub(crate) async fn reconcile(
         &self,
         host: &HostClient,
         session_hash: Option<&str>,
-        skip_request: Option<&str>,
     ) -> Result<Reconciled, PluginFault> {
         let pending = self.repository.pending(host, session_hash).await?;
+        self.reconcile_pending(host, pending).await
+    }
+
+    /// 按已读取的待核实快照查询原生记录，提交时由存储层复验精确归属
+    /// @param host 当前调用的宿主客户端
+    /// @param pending 本轮需要核实的请求，准入时已经排除当前请求自身
+    /// @return 核实进度与命中情况
+    async fn reconcile_pending(
+        &self,
+        host: &HostClient,
+        pending: Vec<Pending>,
+    ) -> Result<Reconciled, PluginFault> {
         let mut result = Reconciled {
             waiting: false,
             hit: false,
         };
-        let mut checked = 0;
-        for pending in pending {
-            if skip_request == Some(pending.evidence.request_id.as_str()) {
-                continue;
-            }
+        for (checked, pending) in pending.into_iter().enumerate() {
             if checked >= 128 {
                 result.waiting = true;
                 break;
             }
-            checked += 1;
             let now = wall_ms();
             // 核实延迟不延长封禁，原时长已过的未知事件也不能永久卡住会话
             let expired = pending
@@ -559,7 +516,7 @@ impl App {
                 report(&call.host, &call.request.request_id, &error).await;
             }
             match self
-                .reconcile(&call.host, Some(&evidence.identity.session_hash), None)
+                .reconcile(&call.host, Some(&evidence.identity.session_hash))
                 .await
             {
                 Ok(result) if result.hit => {
@@ -585,6 +542,16 @@ fn transport(value: MiddlewareTransport) -> &'static str {
         MiddlewareTransport::WebSocket => "websocket",
         MiddlewareTransport::Internal => "internal",
     }
+}
+
+fn pending_response(transport: MiddlewareTransport) -> Result<MiddlewareResponse, PluginFault> {
+    direct(
+        transport,
+        503,
+        "session_policy_pending",
+        "该会话的上一轮故障正在核实，请稍后重试。",
+        None,
+    )
 }
 
 fn direct(

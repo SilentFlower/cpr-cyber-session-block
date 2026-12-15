@@ -178,7 +178,7 @@ async fn history(app: &App, call: &TypedCall<ManagementRequest>) -> Result<Value
     {
         return Err(invalid());
     }
-    let reconciled = app.reconcile(&call.host, None, None).await?;
+    let reconciled = app.reconcile(&call.host, None).await?;
     let mut records = app.repository.records(&call.host).await?;
     records.retain(|record| record.created_at_ms <= as_of);
     let active_count = records

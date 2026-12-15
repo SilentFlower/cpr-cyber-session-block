@@ -37,7 +37,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cpr-cyber-session-block"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "form_urlencoded",
  "gateway-plugin-sdk",
@@ -130,7 +130,7 @@ dependencies = [
 [[package]]
 name = "gateway-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/SilentFlower/codex-proxy-rs.git?rev=38446e8a0c1745b59b4c7cc2407f3ff5ff3cd77a#38446e8a0c1745b59b4c7cc2407f3ff5ff3cd77a"
+source = "git+https://github.com/zyycn/codex-proxy-rs.git?rev=75d0d0e0f8792007d00459648dfd17655aa8a8c5#75d0d0e0f8792007d00459648dfd17655aa8a8c5"
 dependencies = [
  "base64",
  "semver",
@@ -336,6 +336,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "socket2"
+version = "0.6.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52d1cfed4120b4d927bf7c0f86d2087a4a7d6027c906d9f9d525a80573b9be51"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -407,6 +417,7 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
+ "socket2",
  "tokio-macros",
  "windows-sys",
 ]
