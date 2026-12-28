@@ -1,6 +1,8 @@
-# v0.2.1
+# v0.2.2
 
-- 适配 CPR 3.70.0 的 RPC v9 和 middleware v7
+- 将 serde_json 升级到 1.0.157，修复 JSON 反序列化相关的安全问题
+- 更新 DOMPurify、Vite、pnpm 和前端检查工具的依赖，修复安全审计发现的问题
+- 适用于 CPR 3.70.0 的 RPC v9 和 middleware v7
 - 切换后核对原有封禁记录、封禁时长和绑定。事件观察只需订阅“请求完成与用量”
 
 ## 升级须知

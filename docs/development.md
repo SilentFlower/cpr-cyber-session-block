@@ -11,7 +11,7 @@ pnpm --dir frontend lint
 pnpm --dir frontend build
 ```
 
-前端使用 Node.js >=24，`frontend/package.json` 固定 pnpm 12.6.0
+本版使用 Node.js 26.13.0 构建，`frontend/package.json` 固定 pnpm 12.30.1
 
 ## 代码职责
 
