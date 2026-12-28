@@ -1,6 +1,6 @@
 # 开发与构建
 
-Rust 依赖公开 `gateway-plugin-sdk`，固定到宿主提交 `75d0d0e0f8792007d00459648dfd17655aa8a8c5`；不依赖宿主 Core、Provider 或 Store。Rust 工具链为 1.99.1，前端使用 Vue 3、TypeScript、Vite 与固定发布包 `@codex-proxy/ui` v0.8.0
+Rust 依赖公开 `gateway-plugin-sdk`，固定到宿主提交 `e110812fe1b6726459ce709ec11e7cb4f59c9643`；不依赖宿主 Core、Provider 或 Store。Rust 工具链为 1.99.1，前端使用 Vue 3、TypeScript、Vite 与固定发布包 `@codex-proxy/ui` v0.8.0
 
 ```bash
 cargo fmt --check
@@ -52,6 +52,8 @@ request 与 attempt 中间件直接返回 `next` 的原始响应，不读取正�
 
 ## 打包
 
+进程协议为 RPC v9，中间件使用 v7。请使用 CPR v3.70.0 的 SDK 和同一提交构建的 `cpr-plugin`
+
 准备与当前公开 SDK 合同一致的 `cpr-plugin` CLI 后执行：
 
 ```bash
@@ -66,4 +68,4 @@ CPR_PLUGIN_CLI=/path/to/cpr-plugin bash scripts/package.sh
 
 `tests/` 验证会话隔离、精确错误匹配、到期边界，以及真实插件子进程与受控宿主之间的 RPC、状态 CAS、原错误保留、大响应句柄直通、异步完成观察及重启恢复。`CPR_PLUGIN_TEST_BINARY` 可指定安装包解出的二进制，复用同一套 RPC 验收
 
-实际安装使用官方 CPR 3.56.0 和 3.63.0、独立 PostgreSQL、Redis 与本地模拟上游。临时配置、测试凭据、原始截图和验收脚本放在忽略目录 `.runtime/`，不在正式源码中保存模拟记录或真实凭据。交付截图与验证范围见[验收记录](validation.md)
+本版集成验证使用官方 CPR 3.69.0 与 3.70.0、独立 PostgreSQL、Redis 与本地模拟上游。临时配置、测试凭据、原始截图和验收脚本放在忽略目录 `.runtime/`，不在正式源码中保存模拟记录或真实凭据。交付截图与验证范围见[验收记录](validation.md)

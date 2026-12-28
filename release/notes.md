@@ -1,11 +1,12 @@
-# v0.2.0
+# v0.2.1
 
-**需要 CPR 3.56.0 或更高版本。** 使用较早宿主时，CPR 3.52.1 至 3.55.x 可继续使用 [v0.1.8](https://github.com/SilentFlower/cpr-cyber-session-block/releases/tag/v0.1.8)。
+- 适配 CPR 3.70.0 的 RPC v9 和 middleware v7
+- 切换后核对原有封禁记录、封禁时长和绑定。事件观察只需订阅“请求完成与用量”
 
-- 正常请求在准入和发送前各读取一次会话状态。排队期间新增的封禁仍会在发送前生效
-- 入口保留会话身份解析，发送前由宿主保留完整正文，减少重复传输
-- 使用非阻塞管道和缓冲读写减少进程通信开销。保留错误核实、换号控制、流式响应直通和手动解除
+## 升级须知
 
-已在官方 CPR 3.56.0 和 3.63.0 验证从 v0.1.8 切换，保留原设置、绑定和封禁记录。观察绑定只需 `request_completed`。
+CPR 3.69.0 请继续使用 [v0.2.0](https://github.com/SilentFlower/cpr-cyber-session-block/releases/tag/v0.2.0)。按照[宿主升级说明](https://github.com/zyycn/codex-proxy-rs/releases/tag/v3.70.0)备份并停流升级。随后在原实例切换至本版，确认运行状态、设置及绑定再恢复流量
 
-发行包适用 Linux x86_64、glibc 2.34 或更高版本。
+非流式 HTTP Responses 请求走 WebSocket 上游时，宿主在处理含空白的 JSON 事件时可能返回 500。受影响的 API Key 账号可改用 HTTP 上游，或由客户端使用流式响应
+
+安装包面向 Linux x86_64，要求 glibc 2.34 或更高版本

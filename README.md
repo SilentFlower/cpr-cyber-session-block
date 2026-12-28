@@ -6,7 +6,11 @@ OpenAI 实际返回 `cyber_policy` 后，限时禁止同一对话继续请求，
 
 ## 宿主要求
 
-使用 CPR `>=3.56.0`，发行包面向 Linux x86_64，要求 glibc 2.34 或更高。CPR 3.52.1 至 3.55.x 可继续使用 [v0.1.8](https://github.com/SilentFlower/cpr-cyber-session-block/releases/tag/v0.1.8)
+使用 CPR `>=3.70.0, <4.0.0`，发行包面向 Linux x86_64，要求 glibc 2.34 或更高。CPR 3.52.1 至 3.55.x 可继续使用 [v0.1.8](https://github.com/SilentFlower/cpr-cyber-session-block/releases/tag/v0.1.8)
+
+**宿主升级**　CPR 3.69.0 请使用 [v0.2.0](https://github.com/SilentFlower/cpr-cyber-session-block/releases/tag/v0.2.0)。升级至 CPR 3.70.0 后，在原实例切换至 v0.2.1，确认插件运行正常再恢复流量。切换后核对原有封禁记录、封禁时长和绑定。事件观察只需订阅“请求完成与用量”
+
+非流式 HTTP Responses 请求走 WebSocket 上游时，宿主在处理含空白的 JSON 事件时可能返回 500。受影响的 API Key 账号可改用 HTTP 上游，或由客户端使用流式响应。详见[验收记录](docs/validation.md)
 
 首次准入从请求正文与请求头提取会话身份。发送前复用本次请求的身份，再次读取宿主状态，检查排队期间新增的封禁。正常请求每个阶段各读取一次状态，发送前的正文保留在宿主
 

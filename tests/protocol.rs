@@ -7,8 +7,9 @@ use std::{
 };
 
 use gateway_plugin_sdk::{
-    CallContext, ErrorCode, Frame, Handshake, Manifest, Message, PluginFault, SendState, Stage,
-    call::middleware::MiddlewareBodyFrame,
+    CallContext, ErrorCode, Frame, Handshake, Manifest, Message, PROTOCOL_VERSION, PluginFault,
+    SendState, Stage,
+    call::middleware::{AccountRelation, MiddlewareBodyFrame},
     client::{read_frame, write_frame},
 };
 use serde_json::{Value, json};
@@ -91,7 +92,7 @@ impl Host {
         host.send(
             Message::Hello {
                 handshake: Handshake {
-                    protocol_version: 7,
+                    protocol_version: PROTOCOL_VERSION,
                     artifact_sha256: "a".repeat(64),
                     plugin_id: manifest.plugin_id().unwrap(),
                     instance_id: "test-instance".into(),
@@ -107,7 +108,7 @@ impl Host {
         assert!(matches!(
             host.read().await.message,
             Message::Ready {
-                protocol_version: 7,
+                protocol_version: PROTOCOL_VERSION,
                 ..
             }
         ));
@@ -199,6 +200,7 @@ impl Host {
             "client_key_id":key, "account_group_ids":[],
             "mount":if attempt {"attempt"} else {"request"},
             "attempt_index":attempt.then_some(1), "body_omitted":attempt,
+            "account_relation":if attempt {AccountRelation::Same} else {AccountRelation::Unknown},
             "operation":"generate", "protocol":"openai", "endpoint":"/v1/responses",
             "transport":transport, "provider":attempt.then_some("openai"),
             "model":"test-model", "account_id":attempt.then_some("account-test"), "headers":[]
